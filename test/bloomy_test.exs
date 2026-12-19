@@ -1,111 +1,115 @@
 defmodule BloomyTest do
-  use ExUnit.Case
-  # Skip doctests for now due to multi-line example formatting issues
-  # doctest Bloomy
+  use ExUnit.Case, async: true
 
-  describe "Standard Bloom Filter" do
-    test "create and add items" do
-      filter = Bloomy.new(1000)
-      filter = Bloomy.add(filter, "test_item")
+  doctest Bloomy
+  doctest Bloomy.BitArray
+  doctest Bloomy.Hash
+  doctest Bloomy.Params
+  doctest Bloomy.Standard
+  doctest Bloomy.Counting
+  doctest Bloomy.Scalable
+  doctest Bloomy.Learned
+  doctest Bloomy.Operations
+  doctest Bloomy.Serialization
 
-      assert Bloomy.member?(filter, "test_item") == true
-      assert Bloomy.member?(filter, "not_added") == false
+  describe "Bloomy top-level API" do
+    test "raises on unknown filter type" do
+      assert_raise ArgumentError, ~r/Unknown bloom filter type/, fn ->
+        Bloomy.new(100, type: :unknown)
+      end
     end
 
-    test "batch operations" do
-      filter = Bloomy.new(1000)
-      items = ["a", "b", "c", "d", "e"]
-      filter = Bloomy.add_all(filter, items)
+    test "remove/2 raises for non-counting filters" do
+      filter = Bloomy.new(100)
 
-      Enum.each(items, fn item ->
-        assert Bloomy.member?(filter, item) == true
-      end)
+      assert_raise ArgumentError, ~r/only supported for counting/, fn ->
+        Bloomy.remove(filter, "item")
+      end
     end
 
-    test "info returns correct statistics" do
-      filter = Bloomy.new(1000, false_positive_rate: 0.01)
-      filter = Bloomy.add_all(filter, ["a", "b", "c"])
+    test "train/3 raises for non-learned filters" do
+      filter = Bloomy.new(100)
 
-      info = Bloomy.info(filter)
-      assert info.type == :standard
-      assert info.capacity == 1000
-      assert info.items_count == 3
-      assert info.false_positive_rate == 0.01
+      assert_raise ArgumentError, ~r/only supported for learned/, fn ->
+        Bloomy.train(filter, %{positive: ["a"], negative: ["b"]})
+      end
     end
 
-    test "clear operation" do
-      filter = Bloomy.new(1000)
-      filter = Bloomy.add(filter, "item")
-      assert Bloomy.member?(filter, "item") == true
-
-      filter = Bloomy.clear(filter)
-      assert Bloomy.member?(filter, "item") == false
-
-      info = Bloomy.info(filter)
-      assert info.items_count == 0
-    end
-
-    test "union operation" do
-      f1 = Bloomy.new(1000) |> Bloomy.add("apple")
-      f2 = Bloomy.new(1000) |> Bloomy.add("banana")
-
-      merged = Bloomy.union(f1, f2)
-      assert Bloomy.member?(merged, "apple") == true
-      assert Bloomy.member?(merged, "banana") == true
-    end
-
-    test "from_list creates filter" do
-      items = ["x", "y", "z"]
-      filter = Bloomy.from_list(items)
-
-      Enum.each(items, fn item ->
-        assert Bloomy.member?(filter, item) == true
-      end)
+    test "Bloomy.Behaviour.implements?/1 detects behaviour modules" do
+      assert Bloomy.Behaviour.implements?(Bloomy.Standard)
+      assert Bloomy.Behaviour.implements?(Bloomy.Counting)
+      assert Bloomy.Behaviour.implements?(Bloomy.Scalable)
+      assert Bloomy.Behaviour.implements?(Bloomy.Learned)
+      refute Bloomy.Behaviour.implements?(Bloomy.Hash)
+      refute Bloomy.Behaviour.implements?(:nonexistent_module_xyz)
     end
   end
 
-  describe "Counting Bloom Filter" do
-    test "supports deletion" do
-      filter = Bloomy.new(1000, type: :counting)
-      filter = Bloomy.add(filter, "removable")
+  describe "EXLA backend support" do
+    test "Standard filter works on EXLA.Backend" do
+      filter =
+        Bloomy.new(500, backend: EXLA.Backend)
+        |> Bloomy.add("one")
+        |> Bloomy.add_all(["two", "three", "four"])
 
-      assert Bloomy.member?(filter, "removable") == true
+      assert Bloomy.info(filter).backend == EXLA.Backend
+      assert Bloomy.member?(filter, "one")
+      assert Bloomy.member?(filter, "four")
+      refute Bloomy.member?(filter, "missing")
 
-      filter = Bloomy.remove(filter, "removable")
-      assert Bloomy.member?(filter, "removable") == false
+      results = Bloomy.batch_member?(filter, ["one", "three", "missing"])
+      assert results == %{"one" => true, "three" => true, "missing" => false}
     end
-  end
 
-  describe "Scalable Bloom Filter" do
-    test "auto-scales with data" do
-      filter = Bloomy.new(10, type: :scalable)
+    test "Counting filter works on EXLA.Backend" do
+      filter =
+        Bloomy.new(500, type: :counting, backend: EXLA.Backend)
+        |> Bloomy.add("alpha")
+        |> Bloomy.add_all(["beta", "gamma"])
 
-      # Add more items than initial capacity
-      items = Enum.map(1..50, &"item_#{&1}")
-      filter = Bloomy.add_all(filter, items)
+      assert Bloomy.member?(filter, "alpha")
+      assert Bloomy.member?(filter, "gamma")
 
-      # Check filter scaled
-      info = Bloomy.info(filter)
-      assert info.slices_count > 1
-
-      # Verify items are present
-      assert Bloomy.member?(filter, "item_1") == true
-      assert Bloomy.member?(filter, "item_50") == true
+      filter = Bloomy.remove(filter, "alpha")
+      refute Bloomy.member?(filter, "alpha")
+      assert Bloomy.member?(filter, "beta")
     end
-  end
 
-  describe "Serialization" do
-    test "to_binary and from_binary" do
-      filter = Bloomy.new(1000)
-      filter = Bloomy.add_all(filter, ["one", "two", "three"])
+    test "Scalable filter works on EXLA.Backend" do
+      filter =
+        Bloomy.new(10, type: :scalable, backend: EXLA.Backend)
+        |> Bloomy.add_all(Enum.map(1..35, &"exla_#{&1}"))
 
-      binary = Bloomy.to_binary(filter)
-      assert is_binary(binary)
+      assert Bloomy.info(filter).slices_count > 1
+      assert Bloomy.member?(filter, "exla_1")
+      assert Bloomy.member?(filter, "exla_35")
+    end
 
-      {:ok, loaded} = Bloomy.from_binary(binary)
-      assert Bloomy.member?(loaded, "one") == true
-      assert Bloomy.member?(loaded, "two") == true
-      assert Bloomy.member?(loaded, "three") == true
+    test "Learned filter works on EXLA.Backend" do
+      training = %{
+        positive: Enum.map(1..10, &"user_#{&1}"),
+        negative: Enum.map(1..10, &"spam_#{&1}")
+      }
+
+      filter =
+        Bloomy.new(200, type: :learned, backend: EXLA.Backend)
+        |> Bloomy.train(training)
+        |> Bloomy.add("user_1")
+        |> Bloomy.add("spam_99")
+
+      assert Bloomy.member?(filter, "user_1")
+      assert Bloomy.member?(filter, "spam_99")
+    end
+
+    test "Serialization loads directly onto EXLA.Backend" do
+      binary =
+        Bloomy.new(200)
+        |> Bloomy.add_all(["a", "b", "c"])
+        |> Bloomy.to_binary(compress: true)
+
+      {:ok, loaded} = Bloomy.from_binary(binary, backend: EXLA.Backend)
+      assert Bloomy.info(loaded).backend == EXLA.Backend
+      assert Bloomy.member?(loaded, "b")
     end
   end
 end

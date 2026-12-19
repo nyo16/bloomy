@@ -22,6 +22,9 @@ bloomy-*.tar
 # Temporary files, for example, from tests.
 /tmp/
 
+# Ignore PLT files from dialyzer
+/priv/plts/
+
 # Ignore .DS_Store files (macOS)
 .DS_Store
 

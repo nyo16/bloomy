@@ -141,8 +141,16 @@ defmodule Bloomy do
   ## Examples
 
       iex> filter = Bloomy.new(1000)
+      iex> filter.params.capacity
+      1000
+
       iex> filter = Bloomy.new(1000, type: :counting)
+      iex> filter.counter_width
+      8
+
       iex> filter = Bloomy.new(1000, type: :scalable, false_positive_rate: 0.001)
+      iex> filter.target_false_positive_rate
+      0.001
   """
   def new(capacity, opts \\ []) do
     type = Keyword.get(opts, :type, :standard)
@@ -172,6 +180,8 @@ defmodule Bloomy do
 
       iex> filter = Bloomy.new(1000)
       iex> filter = Bloomy.add(filter, "hello")
+      iex> Bloomy.member?(filter, "hello")
+      true
   """
   def add(filter, item) do
     Bloomy.Protocol.add(filter, item)
@@ -193,10 +203,13 @@ defmodule Bloomy do
 
       iex> filter = Bloomy.new(1000)
       iex> filter = Bloomy.add_all(filter, ["a", "b", "c"])
+      iex> Bloomy.member?(filter, "b")
+      true
   """
   def add_all(%Standard{} = filter, items), do: Standard.add_all(filter, items)
   def add_all(%Counting{} = filter, items), do: Counting.add_all(filter, items)
   def add_all(%Scalable{} = filter, items), do: Scalable.add_all(filter, items)
+  def add_all(%Learned{} = filter, items), do: Learned.add_all(filter, items)
 
   def add_all(filter, items) do
     Enum.reduce(items, filter, &add(&2, &1))
@@ -221,6 +234,8 @@ defmodule Bloomy do
       iex> filter = Bloomy.new(1000, type: :counting)
       iex> filter = Bloomy.add(filter, "hello")
       iex> filter = Bloomy.remove(filter, "hello")
+      iex> Bloomy.member?(filter, "hello")
+      false
   """
   def remove(%Counting{} = filter, item) do
     Counting.remove(filter, item)
@@ -318,11 +333,10 @@ defmodule Bloomy do
   ## Examples
 
       iex> filter = Bloomy.new(1000, type: :learned)
-      iex> training_data = %{
-      iex>   positive: ["item1", "item2"],
-      iex>   negative: ["other1", "other2"]
-      iex> }
+      iex> training_data = %{positive: ["item1", "item2"], negative: ["other1", "other2"]}
       iex> filter = Bloomy.train(filter, training_data)
+      iex> filter.trained
+      true
   """
   def train(filter, training_data, opts \\ [])
 
@@ -349,9 +363,8 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> filter = Bloomy.new(1000)
-      iex> Bloomy.save(filter, "/tmp/my_filter.bloom")
-      :ok
+      filter = Bloomy.new(1000)
+      :ok = Bloomy.save(filter, "/tmp/my_filter.bloom")
   """
   def save(filter, path, opts \\ []) do
     Serialization.save(filter, path, opts)
@@ -371,7 +384,7 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> {:ok, filter} = Bloomy.load("/tmp/my_filter.bloom")
+      {:ok, filter} = Bloomy.load("/tmp/my_filter.bloom")
   """
   def load(path, opts \\ []) do
     Serialization.load(path, opts)
@@ -393,6 +406,8 @@ defmodule Bloomy do
 
       iex> filter = Bloomy.new(1000)
       iex> binary = Bloomy.to_binary(filter)
+      iex> is_binary(binary)
+      true
   """
   def to_binary(filter, opts \\ []) do
     Serialization.to_binary(filter, opts)
@@ -412,7 +427,10 @@ defmodule Bloomy do
 
   ## Examples
 
+      iex> binary = Bloomy.new(1000) |> Bloomy.add("a") |> Bloomy.to_binary()
       iex> {:ok, filter} = Bloomy.from_binary(binary)
+      iex> Bloomy.member?(filter, "a")
+      true
   """
   def from_binary(binary, opts \\ []) do
     Serialization.from_binary(binary, opts)
@@ -431,8 +449,11 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> filters = [filter1, filter2, filter3]
-      iex> merged = Bloomy.union_all(filters)
+      iex> f1 = Bloomy.new(1000) |> Bloomy.add("a")
+      iex> f2 = Bloomy.new(1000) |> Bloomy.add("b")
+      iex> merged = Bloomy.union_all([f1, f2])
+      iex> Bloomy.member?(merged, "a") and Bloomy.member?(merged, "b")
+      true
   """
   def union_all(filters) when is_list(filters) do
     Operations.union_all(filters)
@@ -452,7 +473,11 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> merged = Bloomy.union(filter1, filter2)
+      iex> f1 = Bloomy.new(1000) |> Bloomy.add("a")
+      iex> f2 = Bloomy.new(1000) |> Bloomy.add("b")
+      iex> merged = Bloomy.union(f1, f2)
+      iex> Bloomy.member?(merged, "a") and Bloomy.member?(merged, "b")
+      true
   """
   def union(filter1, filter2) do
     union_all([filter1, filter2])
@@ -471,7 +496,11 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> intersect = Bloomy.intersect_all([filter1, filter2, filter3])
+      iex> f1 = Bloomy.new(1000) |> Bloomy.add_all(["a", "b"])
+      iex> f2 = Bloomy.new(1000) |> Bloomy.add_all(["b", "c"])
+      iex> intersect = Bloomy.intersect_all([f1, f2])
+      iex> Bloomy.member?(intersect, "b")
+      true
   """
   def intersect_all(filters) when is_list(filters) do
     Operations.intersect_all(filters)
@@ -492,6 +521,8 @@ defmodule Bloomy do
   ## Examples
 
       iex> filter = Bloomy.from_list(["a", "b", "c"])
+      iex> Bloomy.member?(filter, "b")
+      true
   """
   def from_list(items, opts \\ []) do
     Operations.from_list(items, opts)
@@ -511,6 +542,7 @@ defmodule Bloomy do
 
   ## Examples
 
+      iex> filter = Bloomy.from_list(["a", "b"])
       iex> results = Bloomy.batch_member?(filter, ["a", "b", "c"])
       iex> results["a"]
       true
@@ -533,7 +565,10 @@ defmodule Bloomy do
 
   ## Examples
 
-      iex> similarity = Bloomy.jaccard_similarity(filter1, filter2)
+      iex> f1 = Bloomy.new(1000) |> Bloomy.add_all(["a", "b"])
+      iex> f2 = Bloomy.new(1000) |> Bloomy.add_all(["a", "b"])
+      iex> Bloomy.jaccard_similarity(f1, f2)
+      1.0
   """
   def jaccard_similarity(%Standard{} = filter1, %Standard{} = filter2) do
     Operations.jaccard_similarity(filter1, filter2)

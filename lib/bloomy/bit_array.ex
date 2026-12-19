@@ -2,8 +2,8 @@ defmodule Bloomy.BitArray do
   @moduledoc """
   Efficient bit array implementation using Nx tensors.
 
-  This module provides a high-performance bit array using Nx tensors,
-  enabling vectorized operations and EXLA acceleration for GPU/CPU computing.
+  This module stores each bit in a `:u8` tensor element (`0` or `1`), enabling
+  idempotent vectorized scatter/gather operations and EXLA acceleration on CPU/GPU.
 
   ## Examples
 
@@ -19,8 +19,8 @@ defmodule Bloomy.BitArray do
 
   @type t :: %__MODULE__{
           bits: Nx.Tensor.t(),
-          size: non_neg_integer(),
-          backend: atom()
+          size: pos_integer(),
+          backend: atom() | {atom(), keyword()}
         }
 
   defstruct [:bits, :size, :backend]
@@ -34,11 +34,11 @@ defmodule Bloomy.BitArray do
 
     * `size` - Number of bits in the array
     * `opts` - Optional keyword list with:
-      * `:backend` - Nx backend to use (default: Nx.default_backend())
+      * `:backend` - Nx backend to use (default: `Nx.default_backend()`)
 
   ## Returns
 
-  A new BitArray struct.
+  A new `Bloomy.BitArray` struct.
 
   ## Examples
 
@@ -49,9 +49,10 @@ defmodule Bloomy.BitArray do
   def new(size, opts \\ []) when is_integer(size) and size > 0 do
     backend = Keyword.get(opts, :backend, Nx.default_backend())
 
-    bits = Nx.broadcast(0, {size})
-    |> Nx.as_type(:u8)
-    |> Nx.backend_transfer(backend)
+    bits =
+      Nx.u8(0)
+      |> Nx.broadcast({size})
+      |> Nx.backend_transfer(backend)
 
     %__MODULE__{
       bits: bits,
@@ -63,10 +64,12 @@ defmodule Bloomy.BitArray do
   @doc """
   Set bits at given indices to 1.
 
+  Accepts a single index, a list of indices, or a 1D/ND Nx tensor of indices.
+
   ## Parameters
 
     * `bit_array` - The BitArray struct
-    * `indices` - Single index (integer) or list of indices, or Nx tensor of indices
+    * `indices` - Single index (integer), list of indices, or Nx tensor of indices
 
   ## Returns
 
@@ -84,12 +87,29 @@ defmodule Bloomy.BitArray do
       iex> Bloomy.BitArray.get(ba, [10, 20, 30])
       [true, true, true]
   """
-  def set(%__MODULE__{bits: bits, size: size, backend: backend} = bit_array, indices) do
-    indices_tensor = normalize_indices(indices, size)
-    # Ensure indices are on the same backend as bits
-    indices_tensor = Nx.backend_transfer(indices_tensor, backend)
+  def set(%__MODULE__{} = bit_array, []), do: bit_array
 
-    # Use put_slice for efficient batch updates
+  def set(%__MODULE__{} = bit_array, %Nx.Tensor{} = indices) do
+    if Nx.size(indices) == 0 do
+      bit_array
+    else
+      indices_tensor =
+        indices
+        |> Nx.flatten()
+        |> Nx.as_type(:s64)
+        |> Nx.backend_transfer(bit_array.backend)
+
+      new_bits = set_bits_at_indices(bit_array.bits, indices_tensor)
+      %{bit_array | bits: new_bits}
+    end
+  end
+
+  def set(%__MODULE__{bits: bits, size: size, backend: backend} = bit_array, indices) do
+    indices_tensor =
+      indices
+      |> normalize_indices(size)
+      |> Nx.backend_transfer(backend)
+
     new_bits = set_bits_at_indices(bits, indices_tensor)
 
     %{bit_array | bits: new_bits}
@@ -101,7 +121,7 @@ defmodule Bloomy.BitArray do
   ## Parameters
 
     * `bit_array` - The BitArray struct
-    * `indices` - Single index (integer) or list of indices, or Nx tensor of indices
+    * `indices` - Single index (integer), list of indices, or Nx tensor of indices
 
   ## Returns
 
@@ -118,30 +138,43 @@ defmodule Bloomy.BitArray do
       iex> Bloomy.BitArray.get(ba, [10, 11, 20])
       [true, false, true]
   """
-  def get(%__MODULE__{bits: bits}, indices) when is_integer(indices) do
-    value = bits[indices] |> Nx.to_number()
+  def get(%__MODULE__{bits: bits, size: size}, index) when is_integer(index) do
+    if index < 0 or index >= size do
+      raise ArgumentError, "Index #{index} out of bounds for bit array of size #{size}"
+    end
+
+    value = bits[index] |> Nx.to_number()
     value == 1
   end
 
-  def get(%__MODULE__{bits: bits, size: size, backend: backend}, indices) when is_list(indices) do
-    indices_tensor = normalize_indices(indices, size)
-    # Ensure indices are on the same backend as bits
-    indices_tensor = Nx.backend_transfer(indices_tensor, backend)
-    values = get_bits_at_indices(bits, indices_tensor)
+  def get(%__MODULE__{}, []), do: []
 
-    values
+  def get(%__MODULE__{bits: bits, size: size, backend: backend}, indices) when is_list(indices) do
+    indices_tensor =
+      indices
+      |> normalize_indices(size)
+      |> Nx.backend_transfer(backend)
+
+    bits
+    |> get_bits_at_indices(indices_tensor)
     |> Nx.to_flat_list()
     |> Enum.map(&(&1 == 1))
   end
 
   def get(%__MODULE__{bits: bits, backend: backend}, %Nx.Tensor{} = indices) do
-    # Ensure indices are on the same backend as bits
-    indices = Nx.backend_transfer(indices, backend)
-    values = get_bits_at_indices(bits, indices)
+    if Nx.size(indices) == 0 do
+      []
+    else
+      indices_tensor =
+        indices
+        |> Nx.as_type(:s64)
+        |> Nx.backend_transfer(backend)
 
-    values
-    |> Nx.to_flat_list()
-    |> Enum.map(&(&1 == 1))
+      bits
+      |> get_bits_at_indices(indices_tensor)
+      |> Nx.to_flat_list()
+      |> Enum.map(&(&1 == 1))
+    end
   end
 
   @doc """
@@ -167,14 +200,46 @@ defmodule Bloomy.BitArray do
       iex> Bloomy.BitArray.all_set?(ba, [10, 20, 40])
       false
   """
-  def all_set?(%__MODULE__{bits: bits, size: size, backend: backend}, indices) do
-    indices_tensor = normalize_indices(indices, size)
-    # Ensure indices are on the same backend as bits
-    indices_tensor = Nx.backend_transfer(indices_tensor, backend)
+  def all_set?(%__MODULE__{}, []), do: true
 
-    check_all_bits_set(bits, indices_tensor)
+  def all_set?(%__MODULE__{bits: bits, size: size, backend: backend}, indices) do
+    indices_tensor =
+      indices
+      |> normalize_indices(size)
+      |> Nx.backend_transfer(backend)
+
+    bits
+    |> check_all_bits_set(indices_tensor)
     |> Nx.to_number()
     |> then(&(&1 == 1))
+  end
+
+  @doc """
+  Check membership for a batch of index groups in a single vectorized Nx operation.
+
+  ## Parameters
+
+    * `bit_array` - The BitArray struct
+    * `indices_2d` - 2D Nx tensor of shape `{n, k}`
+
+  ## Returns
+
+  List of `n` booleans, where each entry indicates whether all `k` bits are set.
+  """
+  def batch_all_set?(%__MODULE__{bits: bits, backend: backend}, %Nx.Tensor{} = indices_2d) do
+    if Nx.size(indices_2d) == 0 do
+      []
+    else
+      indices_tensor =
+        indices_2d
+        |> Nx.as_type(:s64)
+        |> Nx.backend_transfer(backend)
+
+      bits
+      |> check_batch_all_bits_set(indices_tensor)
+      |> Nx.to_flat_list()
+      |> Enum.map(&(&1 == 1))
+    end
   end
 
   @doc """
@@ -196,7 +261,8 @@ defmodule Bloomy.BitArray do
       3
   """
   def count(%__MODULE__{bits: bits}) do
-    count_set_bits(bits)
+    bits
+    |> count_set_bits()
     |> Nx.to_number()
   end
 
@@ -249,6 +315,7 @@ defmodule Bloomy.BitArray do
         %__MODULE__{bits: bits1, size: size, backend: backend},
         %__MODULE__{bits: bits2, size: size}
       ) do
+    bits2 = Nx.backend_transfer(bits2, backend)
     new_bits = bitwise_or(bits1, bits2)
 
     %__MODULE__{
@@ -289,6 +356,7 @@ defmodule Bloomy.BitArray do
         %__MODULE__{bits: bits1, size: size, backend: backend},
         %__MODULE__{bits: bits2, size: size}
       ) do
+    bits2 = Nx.backend_transfer(bits2, backend)
     new_bits = bitwise_and(bits1, bits2)
 
     %__MODULE__{
@@ -321,22 +389,29 @@ defmodule Bloomy.BitArray do
   # Private helper functions using Nx.Defn for JIT compilation
 
   defnp set_bits_at_indices(bits, indices) do
-    # Create a tensor of ones with the same shape as indices
-    ones = Nx.broadcast(1, Nx.shape(indices)) |> Nx.as_type(:u8)
-
-    # Use indexed_put to set bits at indices
+    ones = Nx.broadcast(Nx.u8(1), Nx.shape(indices))
     Nx.indexed_put(bits, Nx.new_axis(indices, -1), ones)
   end
 
   defnp get_bits_at_indices(bits, indices) do
-    # Use indexed_add to gather values at indices
     Nx.take(bits, indices)
   end
 
   defnp check_all_bits_set(bits, indices) do
-    # Get all bits at indices and check if all are 1
     values = Nx.take(bits, indices)
-    Nx.all(Nx.equal(values, 1))
+
+    values
+    |> Nx.equal(1)
+    |> Nx.all()
+    |> Nx.as_type(:u8)
+  end
+
+  defnp check_batch_all_bits_set(bits, indices_2d) do
+    values = Nx.take(bits, indices_2d)
+
+    values
+    |> Nx.equal(1)
+    |> Nx.all(axes: [1])
     |> Nx.as_type(:u8)
   end
 
@@ -345,27 +420,33 @@ defmodule Bloomy.BitArray do
   end
 
   defnp bitwise_or(bits1, bits2) do
-    # Bitwise OR using logical_or and conversion
-    Nx.logical_or(Nx.greater(bits1, 0), Nx.greater(bits2, 0))
-    |> Nx.as_type(:u8)
+    Nx.bitwise_or(bits1, bits2)
   end
 
   defnp bitwise_and(bits1, bits2) do
-    # Bitwise AND using logical_and and conversion
-    Nx.logical_and(Nx.greater(bits1, 0), Nx.greater(bits2, 0))
-    |> Nx.as_type(:u8)
+    Nx.bitwise_and(bits1, bits2)
   end
 
-  # Helper to normalize indices to Nx tensor
-  defp normalize_indices(indices, _size) when is_integer(indices) do
-    Nx.tensor([indices], type: :s64)
+  # Helper to normalize indices to 1D :s64 Nx tensor
+  defp normalize_indices(index, size) when is_integer(index) do
+    if index < 0 or index >= size do
+      raise ArgumentError, "Index #{index} out of bounds for bit array of size #{size}"
+    end
+
+    Nx.tensor([index], type: :s64)
   end
 
-  defp normalize_indices(indices, _size) when is_list(indices) do
+  defp normalize_indices(indices, size) when is_list(indices) do
+    Enum.each(indices, fn idx ->
+      if not is_integer(idx) or idx < 0 or idx >= size do
+        raise ArgumentError, "Index #{inspect(idx)} out of bounds for bit array of size #{size}"
+      end
+    end)
+
     Nx.tensor(indices, type: :s64)
   end
 
   defp normalize_indices(%Nx.Tensor{} = indices, _size) do
-    Nx.as_type(indices, :s64)
+    indices |> Nx.flatten() |> Nx.as_type(:s64)
   end
 end

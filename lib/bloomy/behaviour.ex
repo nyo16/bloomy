@@ -2,8 +2,8 @@ defmodule Bloomy.Behaviour do
   @moduledoc """
   Behaviour definition for bloom filter implementations.
 
-  This module defines the protocol that all bloom filter types must implement,
-  ensuring a consistent API across Standard, Counting, and Scalable bloom filters.
+  This module defines the behaviour that all bloom filter types must implement,
+  ensuring a consistent API across Standard, Counting, Scalable, and Learned bloom filters.
 
   ## Callbacks
 
@@ -172,71 +172,4 @@ defprotocol Bloomy.Protocol do
   """
   @spec clear(t()) :: t()
   def clear(filter)
-end
-
-defmodule Bloomy.Stats do
-  @moduledoc """
-  Statistics tracking for bloom filters.
-
-  Provides functionality to track and report statistics about bloom filter
-  usage and performance.
-  """
-
-  @type t :: %__MODULE__{
-          adds: non_neg_integer(),
-          queries: non_neg_integer(),
-          true_positives: non_neg_integer(),
-          false_positives: non_neg_integer(),
-          true_negatives: non_neg_integer()
-        }
-
-  defstruct adds: 0,
-            queries: 0,
-            true_positives: 0,
-            false_positives: 0,
-            true_negatives: 0
-
-  @doc """
-  Create a new stats tracker.
-  """
-  def new do
-    %__MODULE__{}
-  end
-
-  @doc """
-  Record an add operation.
-  """
-  def record_add(%__MODULE__{} = stats) do
-    %{stats | adds: stats.adds + 1}
-  end
-
-  @doc """
-  Record a query operation.
-  """
-  def record_query(%__MODULE__{} = stats, result) when is_boolean(result) do
-    %{stats | queries: stats.queries + 1}
-  end
-
-  @doc """
-  Get statistics summary.
-  """
-  def summary(%__MODULE__{} = stats) do
-    total_results = stats.true_positives + stats.false_positives + stats.true_negatives
-
-    fp_rate =
-      if total_results > 0 do
-        stats.false_positives / total_results
-      else
-        0.0
-      end
-
-    %{
-      total_adds: stats.adds,
-      total_queries: stats.queries,
-      true_positives: stats.true_positives,
-      false_positives: stats.false_positives,
-      true_negatives: stats.true_negatives,
-      false_positive_rate: Float.round(fp_rate * 100, 4)
-    }
-  end
 end

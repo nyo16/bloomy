@@ -8,27 +8,25 @@ defmodule Bloomy.Operations do
   ## Features
 
   - Union and intersection of multiple filters
-  - Batch operations
+  - Vectorized batch membership testing across all filter types
   - Compatibility checking
-  - Distributed bloom filter support
-  - Similarity metrics
+  - Similarity metrics (Jaccard similarity and overlap coefficient)
 
   ## Examples
 
-      iex> # Union multiple filters
       iex> filters = [
-      iex>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("a"),
-      iex>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("b"),
-      iex>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("c")
-      iex> ]
+      ...>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("a"),
+      ...>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("b"),
+      ...>   Bloomy.Standard.new(1000) |> Bloomy.Standard.add("c")
+      ...> ]
       iex> merged = Bloomy.Operations.union_all(filters)
       iex> Bloomy.Standard.member?(merged, "a") and
-      iex> Bloomy.Standard.member?(merged, "b") and
-      iex> Bloomy.Standard.member?(merged, "c")
+      ...>   Bloomy.Standard.member?(merged, "b") and
+      ...>   Bloomy.Standard.member?(merged, "c")
       true
   """
 
-  alias Bloomy.{Standard, Counting}
+  alias Bloomy.{BitArray, Counting, Learned, Scalable, Standard}
 
   @doc """
   Union multiple bloom filters into one.
@@ -56,7 +54,6 @@ defmodule Bloomy.Operations do
   def union_all([single]), do: single
 
   def union_all([first | rest] = filters) when is_list(filters) do
-    # Verify all filters are compatible
     case check_compatibility(filters) do
       :ok ->
         perform_union_all(first, rest)
@@ -105,7 +102,8 @@ defmodule Bloomy.Operations do
   @doc """
   Check if two bloom filters are compatible for merge operations.
 
-  Compatible filters must have the same type, size, and hash functions.
+  Compatible filters must have the same type, size, hash functions, and
+  (for counting filters) counter width.
 
   ## Parameters
 
@@ -132,12 +130,10 @@ defmodule Bloomy.Operations do
   end
 
   @doc """
-  Calculate Jaccard similarity between two bloom filters.
+  Calculate Jaccard similarity between two standard bloom filters.
 
   The Jaccard similarity is the size of the intersection divided by the
-  size of the union. Returns a value between 0 and 1.
-
-  Note: This is an estimate based on bit patterns, not actual set similarity.
+  size of the union. Returns a value between 0.0 and 1.0.
 
   ## Parameters
 
@@ -159,11 +155,8 @@ defmodule Bloomy.Operations do
   def jaccard_similarity(%Standard{} = f1, %Standard{} = f2) do
     case compatible?(f1, f2) do
       :ok ->
-        # Count bits in union/intersection
-        union_bits = f1 |> Standard.union(f2) |> then(&Bloomy.BitArray.count(&1.bit_array))
-
-        intersect_bits =
-          f1 |> Standard.intersect(f2) |> then(&Bloomy.BitArray.count(&1.bit_array))
+        union_bits = f1 |> Standard.union(f2) |> then(&BitArray.count(&1.bit_array))
+        intersect_bits = f1 |> Standard.intersect(f2) |> then(&BitArray.count(&1.bit_array))
 
         if union_bits == 0 do
           1.0
@@ -177,10 +170,10 @@ defmodule Bloomy.Operations do
   end
 
   @doc """
-  Calculate the overlap coefficient between two bloom filters.
+  Calculate the overlap coefficient between two standard bloom filters.
 
   The overlap coefficient is the size of the intersection divided by the
-  size of the smaller set. Returns a value between 0 and 1.
+  size of the smaller set. Returns a value between 0.0 and 1.0.
 
   ## Parameters
 
@@ -202,11 +195,9 @@ defmodule Bloomy.Operations do
   def overlap_coefficient(%Standard{} = f1, %Standard{} = f2) do
     case compatible?(f1, f2) do
       :ok ->
-        bits1 = Bloomy.BitArray.count(f1.bit_array)
-        bits2 = Bloomy.BitArray.count(f2.bit_array)
-
-        intersect_bits =
-          f1 |> Standard.intersect(f2) |> then(&Bloomy.BitArray.count(&1.bit_array))
+        bits1 = BitArray.count(f1.bit_array)
+        bits2 = BitArray.count(f2.bit_array)
+        intersect_bits = f1 |> Standard.intersect(f2) |> then(&BitArray.count(&1.bit_array))
 
         min_bits = min(bits1, bits2)
 
@@ -225,14 +216,16 @@ defmodule Bloomy.Operations do
   Create a bloom filter from a list of items.
 
   Convenience function for creating and populating a filter in one step.
+  Forwards all creation options (such as `:backend`, `:false_positive_rate`,
+  `:counter_width`, `:growth_factor`, etc.).
 
   ## Parameters
 
-    * `items` - List of items to add
+    * `items` - List of items to add (may be empty)
     * `opts` - Options for filter creation:
-      * `:capacity` - Expected capacity (default: length of items * 1.5)
-      * `:false_positive_rate` - Desired false positive rate (default: 0.01)
-      * `:type` - Filter type: `:standard`, `:counting`, or `:scalable` (default: `:standard`)
+      * `:capacity` - Expected capacity (default: `max(1, round(length(items) * 1.5))`)
+      * `:type` - Filter type: `:standard`, `:counting`, `:scalable`, or `:learned` (default: `:standard`)
+      * Additional options are forwarded to the filter constructor
 
   ## Returns
 
@@ -245,33 +238,27 @@ defmodule Bloomy.Operations do
       true
   """
   def from_list(items, opts \\ []) when is_list(items) do
-    capacity = Keyword.get(opts, :capacity, round(length(items) * 1.5))
-    false_positive_rate = Keyword.get(opts, :false_positive_rate, 0.01)
-    type = Keyword.get(opts, :type, :standard)
+    {capacity, creation_opts} =
+      Keyword.pop_lazy(opts, :capacity, fn -> max(1, round(length(items) * 1.5)) end)
+
+    type = Keyword.get(creation_opts, :type, :standard)
 
     filter =
       case type do
-        :standard ->
-          Standard.new(capacity, false_positive_rate: false_positive_rate)
-
-        :counting ->
-          Counting.new(capacity, false_positive_rate: false_positive_rate)
-
-        :scalable ->
-          alias Bloomy.Scalable
-          Scalable.new(capacity, false_positive_rate: false_positive_rate)
-
-        _ ->
-          raise ArgumentError, "Unknown filter type: #{type}"
+        :standard -> Standard.new(capacity, creation_opts)
+        :counting -> Counting.new(capacity, creation_opts)
+        :scalable -> Scalable.new(capacity, creation_opts)
+        :learned -> Learned.new(capacity, creation_opts)
+        _ -> raise ArgumentError, "Unknown filter type: #{type}"
       end
 
     add_items(filter, items)
   end
 
   @doc """
-  Test multiple items for membership in batch.
+  Test multiple items for membership in a vectorized batch operation.
 
-  More efficient than calling `member?` individually for many items.
+  Supports all bloom filter types (`Standard`, `Counting`, `Scalable`, and `Learned`).
 
   ## Parameters
 
@@ -290,48 +277,56 @@ defmodule Bloomy.Operations do
       true
   """
   def batch_member?(%Standard{} = filter, items) when is_list(items) do
-    Map.new(items, fn item ->
-      {item, Standard.member?(filter, item)}
-    end)
+    Standard.batch_member?(filter, items)
   end
 
   def batch_member?(%Counting{} = filter, items) when is_list(items) do
-    Map.new(items, fn item ->
-      {item, Counting.member?(filter, item)}
-    end)
+    Counting.batch_member?(filter, items)
+  end
+
+  def batch_member?(%Scalable{} = filter, items) when is_list(items) do
+    Scalable.batch_member?(filter, items)
+  end
+
+  def batch_member?(%Learned{} = filter, items) when is_list(items) do
+    Learned.batch_member?(filter, items)
   end
 
   # Private helper functions
 
   defp check_compatibility([first | rest]) do
-    type = filter_type(first)
-    params = extract_params(first)
+    case filter_type(first) do
+      :unsupported ->
+        {:error, "Merge operations are only supported for Standard and Counting bloom filters"}
 
-    rest
-    |> Enum.reduce_while(:ok, fn filter, _acc ->
-      cond do
-        filter_type(filter) != type ->
-          {:halt, {:error, "Mixed filter types"}}
+      type ->
+        params = extract_params(first)
 
-        extract_params(filter) != params ->
-          {:halt, {:error, "Different parameters (size or hash functions)"}}
+        Enum.reduce_while(rest, :ok, fn filter, _acc ->
+          cond do
+            filter_type(filter) != type ->
+              {:halt, {:error, "Mixed filter types"}}
 
-        true ->
-          {:cont, :ok}
-      end
-    end)
+            extract_params(filter) != params ->
+              {:halt, {:error, "Different parameters (size, hash functions, or counter width)"}}
+
+            true ->
+              {:cont, :ok}
+          end
+        end)
+    end
   end
 
   defp filter_type(%Standard{}), do: :standard
   defp filter_type(%Counting{}), do: :counting
-  defp filter_type(_), do: :unknown
+  defp filter_type(_), do: :unsupported
 
   defp extract_params(%Standard{params: params}) do
     {params.size, params.hash_functions}
   end
 
-  defp extract_params(%Counting{params: params}) do
-    {params.size, params.hash_functions}
+  defp extract_params(%Counting{params: params, counter_width: counter_width}) do
+    {params.size, params.hash_functions, counter_width}
   end
 
   defp perform_union_all(first, rest) do
@@ -357,10 +352,6 @@ defmodule Bloomy.Operations do
 
   defp add_items(%Standard{} = filter, items), do: Standard.add_all(filter, items)
   defp add_items(%Counting{} = filter, items), do: Counting.add_all(filter, items)
-
-  defp add_items(filter, items) do
-    Enum.reduce(items, filter, fn item, acc ->
-      Bloomy.Protocol.add(acc, item)
-    end)
-  end
+  defp add_items(%Scalable{} = filter, items), do: Scalable.add_all(filter, items)
+  defp add_items(%Learned{} = filter, items), do: Learned.add_all(filter, items)
 end
