@@ -19,6 +19,9 @@ env:
   ELIXIR_VERSION: "1.18.3"
   OTP_VERSION: "27.2"
   EXLA_CPU_ONLY: "true"
+  # Ubuntu 24.04's GCC rejects XLA 0.11's future.h with -Wtemplate-body; use Clang.
+  CC: clang
+  CXX: clang++
 
 jobs:
   compile:
