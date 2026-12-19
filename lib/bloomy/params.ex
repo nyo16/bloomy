@@ -147,7 +147,7 @@ defmodule Bloomy.Params do
   """
   def optimal_hash_functions(size, capacity) when size > 0 and capacity > 0 do
     # k = (m / n) * ln(2)
-    k = (size / capacity) * :math.log(2)
+    k = size / capacity * :math.log(2)
 
     # Round to nearest integer, ensure at least 1
     max(1, round(k))
@@ -344,16 +344,9 @@ defmodule Bloomy.Params do
       1000
   """
   def summary(%__MODULE__{} = params) do
-    memory_bytes = params.size / 8
-    memory_kb = memory_bytes / 1024
-    memory_mb = memory_kb / 1024
-
-    memory_str =
-      cond do
-        memory_mb >= 1 -> "#{Float.round(memory_mb, 2)} MB"
-        memory_kb >= 1 -> "#{Float.round(memory_kb, 2)} KB"
-        true -> "#{Float.round(memory_bytes, 2)} bytes"
-      end
+    # BitArray uses :u8 tensors (1 byte per slot); theoretical bit-packed size is size / 8
+    tensor_bytes = params.size
+    theoretical_bytes = params.size / 8
 
     %{
       capacity: params.capacity,
@@ -361,8 +354,20 @@ defmodule Bloomy.Params do
       hash_functions: params.hash_functions,
       false_positive_rate: "#{Float.round(params.false_positive_rate * 100, 4)}%",
       actual_false_positive_rate: "#{Float.round(params.actual_false_positive_rate * 100, 4)}%",
-      memory: memory_str,
+      memory: format_bytes(tensor_bytes),
+      theoretical_bit_packed_memory: format_bytes(theoretical_bytes),
       bits_per_item: Float.round(params.size / params.capacity, 2)
     }
+  end
+
+  defp format_bytes(bytes) do
+    kb = bytes / 1024
+    mb = kb / 1024
+
+    cond do
+      mb >= 1 -> "#{Float.round(mb, 2)} MB"
+      kb >= 1 -> "#{Float.round(kb, 2)} KB"
+      true -> "#{Float.round(bytes / 1, 2)} bytes"
+    end
   end
 end

@@ -145,30 +145,33 @@ IO.puts("  - Uncompressed: #{byte_size(Bloomy.to_binary(counting_filter))} bytes
 IO.puts("  - Compressed:   #{byte_size(Bloomy.to_binary(counting_filter, compress: true))} bytes")
 
 # Temporary file paths for file I/O tests
-tmp_path = "/tmp/bloomy_bench_filter.bloom"
+tmp_save_path = "/tmp/bloomy_bench_save.bloom"
+tmp_load_path = "/tmp/bloomy_bench_load.bloom"
+:ok = Bloomy.save(medium_filter, tmp_load_path)
 
 IO.puts("\n=== Benchmarking File I/O ===\n")
 
-Benchee.run(
-  %{
-    "save to file (medium filter)" => fn ->
-      Bloomy.save(medium_filter, tmp_path)
-    end,
-    "load from file (medium filter)" => fn ->
-      Bloomy.load(tmp_path)
-    end,
-    "save with compression" => fn ->
-      Bloomy.save(medium_filter, tmp_path, compress: true)
-    end
-  },
-  time: 5,
-  memory_time: 2,
-  warmup: 2,
-  formatters: [
-    Benchee.Formatters.Console
-  ],
-  after_each: fn _ ->
-    # Clean up temp file
-    File.rm(tmp_path)
-  end
-)
+try do
+  Benchee.run(
+    %{
+      "save to file (medium filter)" => fn ->
+        Bloomy.save(medium_filter, tmp_save_path)
+      end,
+      "load from file (medium filter)" => fn ->
+        {:ok, _} = Bloomy.load(tmp_load_path)
+      end,
+      "save with compression" => fn ->
+        Bloomy.save(medium_filter, tmp_save_path, compress: true)
+      end
+    },
+    time: 5,
+    memory_time: 2,
+    warmup: 2,
+    formatters: [
+      Benchee.Formatters.Console
+    ]
+  )
+after
+  File.rm(tmp_save_path)
+  File.rm(tmp_load_path)
+end

@@ -1,7 +1,7 @@
 defmodule Bloomy.MixProject do
   use Mix.Project
 
-  @version "0.1.0"
+  @version "0.2.0"
   @source_url "https://github.com/nyo16/bloomy"
 
   def project do
@@ -15,7 +15,12 @@ defmodule Bloomy.MixProject do
       package: package(),
       docs: docs(),
       name: "Bloomy",
-      source_url: @source_url
+      source_url: @source_url,
+      test_coverage: [summary: [threshold: 88]],
+      dialyzer: [
+        plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
+        plt_add_apps: [:mix, :ex_unit]
+      ]
     ]
   end
 
@@ -27,11 +32,13 @@ defmodule Bloomy.MixProject do
 
   defp deps do
     [
-      {:nx, "~> 0.10.0"},
-      {:exla, "~> 0.10.0", optional: true},
-      {:scholar, "~> 0.4.0", optional: true},
-      {:benchee, "~> 1.3", only: :dev, runtime: false},
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false}
+      {:nx, "~> 1.1"},
+      {:exla, "~> 1.1", optional: true},
+      {:benchee, "~> 1.5", only: :dev, runtime: false},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false}
     ]
   end
 
@@ -60,7 +67,7 @@ defmodule Bloomy.MixProject do
       main: "Bloomy",
       source_ref: "v#{@version}",
       source_url: @source_url,
-      extras: ["README.md", "CHANGELOG.md"]
+      extras: ["README.md", "CHANGELOG.md", "LICENSE"]
     ]
   end
 end

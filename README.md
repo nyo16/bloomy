@@ -5,7 +5,7 @@
 Bloomy provides probabilistic data structures for efficient set membership testing with minimal memory usage. Built on Nx tensors for blazing-fast performance with optional EXLA/GPU acceleration.
 
 [![Elixir](https://img.shields.io/badge/elixir-%3E%3D%201.18-purple)](https://elixir-lang.org/)
-[![Nx](https://img.shields.io/badge/nx-0.10-blue)](https://github.com/elixir-nx/nx)
+[![Nx](https://img.shields.io/badge/nx-1.1-blue)](https://github.com/elixir-nx/nx)
 
 ## Features
 
@@ -23,9 +23,9 @@ Add `bloomy` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:bloomy, "~> 0.1.0"},
-    {:nx, "~> 0.10.0"},
-    {:exla, "~> 0.10.0"}  # Optional but recommended for performance
+    {:bloomy, "~> 0.2.0"},
+    {:nx, "~> 1.1"},
+    {:exla, "~> 1.1"}  # Optional but recommended for performance
   ]
 end
 ```
@@ -128,19 +128,25 @@ EXLA provides significant performance improvements (2-20x faster) by:
 - CPU/GPU acceleration
 - Optimized tensor operations
 
-### Option 1: Set Default Backend (Recommended)
+### Option 1: Set Default Backend and Defn Compiler (Recommended)
 
 In your `config/config.exs`:
 
 ```elixir
-# Use EXLA with CPU
-config :nx, default_backend: EXLA.Backend
+# Use EXLA with CPU (both backend storage and JIT compiler)
+config :nx,
+  default_backend: EXLA.Backend,
+  default_defn_options: [compiler: EXLA]
 
 # Or use EXLA with GPU (if CUDA is available)
-config :nx, default_backend: {EXLA.Backend, client: :cuda}
+config :nx,
+  default_backend: {EXLA.Backend, client: :cuda},
+  default_defn_options: [compiler: EXLA]
 
 # Or use EXLA with specific device
-config :nx, default_backend: {EXLA.Backend, client: :cuda, device_id: 0}
+config :nx,
+  default_backend: {EXLA.Backend, client: :cuda, device_id: 0},
+  default_defn_options: [compiler: EXLA]
 ```
 
 ### Option 2: Per-Filter Backend
@@ -155,11 +161,12 @@ filter = Bloomy.new(100_000, backend: EXLA.Backend)
 filter = Bloomy.new(100_000, backend: Nx.BinaryBackend)
 ```
 
-### Option 3: Runtime Backend Selection
+### Option 3: Runtime Backend & Compiler Selection
 
 ```elixir
-# Set backend at runtime
+# Set backend and JIT compiler at runtime
 Nx.default_backend(EXLA.Backend)
+Nx.Defn.global_default_options(compiler: EXLA)
 
 # All filters created after this will use EXLA
 filter = Bloomy.new(100_000)
@@ -479,10 +486,10 @@ Where:
 
 ### Implementation Details
 
-- **Hash Functions**: MurmurHash3 + FNV-1a with double hashing technique
-- **Storage**: Nx tensors (`:u8` for bits, `:u8/:u16/:u32` for counters)
-- **Acceleration**: EXLA JIT compilation for vectorized operations
-- **ML**: Simple neural network for learned filters
+- **Hash Functions**: MurmurHash3 + FNV-1a with type-tagged binary encoding and double hashing
+- **Storage**: Nx tensors (`:u8` — 1 byte per slot — for fast vectorized scatter/gather; `:u8/:u16/:u32` for counters)
+- **Acceleration**: EXLA backend and JIT compiler for vectorized operations
+- **ML**: Single-layer logistic classifier on hashed byte n-gram features backed by a Standard Bloom filter (guarantees zero false negatives)
 
 ## API Reference
 
@@ -523,22 +530,22 @@ Run the test suite:
 mix test
 ```
 
-Run the integration tests:
+Run the example scripts:
 
 ```bash
-mix run test_bloomy.exs
+mix run examples/test_bloomy.exs
+mix run examples/comprehensive_test.exs
 ```
 
 ## License
 
-MIT License
+Apache License 2.0 — see [LICENSE](LICENSE).
 
 ## Acknowledgments
 
 - Built with [Nx](https://github.com/elixir-nx/nx) - Numerical computing library
 - Uses [EXLA](https://github.com/elixir-nx/nx/tree/main/exla) - Accelerated Linear Algebra
-- ML features powered by [Scholar](https://github.com/elixir-nx/scholar)
-- Inspired by classical bloom filter research and "The Case for Learned Index Structures"
+- Inspired by classical bloom filter research, Almeida et al. ("Scalable Bloom Filters"), and Kraska et al. ("The Case for Learned Index Structures")
 
 ## Resources
 

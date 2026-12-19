@@ -47,7 +47,7 @@ defmodule Bloomy.Standard do
           bit_array: BitArray.t(),
           params: Params.t(),
           items_count: non_neg_integer(),
-          backend: atom()
+          backend: atom() | {atom(), keyword()}
         }
 
   defstruct [:bit_array, :params, :items_count, :backend]
@@ -161,8 +161,41 @@ defmodule Bloomy.Standard do
       iex> filter.items_count
       4
   """
+  def add_all(%__MODULE__{} = filter, []), do: filter
+
   def add_all(%__MODULE__{} = filter, items) when is_list(items) do
-    Enum.reduce(items, filter, fn item, acc -> add(acc, item) end)
+    indices = Hash.hash_batch(items, filter.params.hash_functions, filter.params.size)
+    bit_array = BitArray.set(filter.bit_array, indices)
+
+    %{filter | bit_array: bit_array, items_count: filter.items_count + length(items)}
+  end
+
+  @doc """
+  Test multiple items for membership in a single vectorized batch operation.
+
+  ## Parameters
+
+    * `filter` - The bloom filter struct
+    * `items` - List of items to test
+
+  ## Returns
+
+  Map with items as keys and boolean membership results as values.
+
+  ## Examples
+
+      iex> filter = Bloomy.Standard.new(1000) |> Bloomy.Standard.add_all(["a", "b"])
+      iex> results = Bloomy.Standard.batch_member?(filter, ["a", "b", "c"])
+      iex> {results["a"], results["b"], results["c"]}
+      {true, true, false}
+  """
+  def batch_member?(%__MODULE__{}, []), do: %{}
+
+  def batch_member?(%__MODULE__{} = filter, items) when is_list(items) do
+    indices = Hash.hash_batch(items, filter.params.hash_functions, filter.params.size)
+    results = BitArray.batch_all_set?(filter.bit_array, indices)
+
+    Enum.zip(items, results) |> Map.new()
   end
 
   @doc """
@@ -247,7 +280,8 @@ defmodule Bloomy.Standard do
       false_positive_rate: filter.params.false_positive_rate,
       actual_false_positive_rate: Float.round(actual_fp_rate, 6),
       backend: filter.backend,
-      bits_per_item: Float.round(filter.params.size / filter.params.capacity, 2)
+      bits_per_item: Float.round(filter.params.size / filter.params.capacity, 2),
+      memory_bytes: filter.params.size
     }
   end
 
@@ -314,10 +348,15 @@ defmodule Bloomy.Standard do
 
     bit_array = BitArray.union(filter1.bit_array, filter2.bit_array)
 
+    fill_ratio = BitArray.fill_ratio(bit_array)
+
+    items_count =
+      Params.estimate_item_count(params1.size, params1.hash_functions, fill_ratio)
+
     %{
       filter1
       | bit_array: bit_array,
-        items_count: filter1.items_count + filter2.items_count
+        items_count: items_count
     }
   end
 

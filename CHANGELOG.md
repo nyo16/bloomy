@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### Changed
+- Upgraded required dependency `nx` from `~> 0.10.0` to `~> 1.1` and optional `exla` from `~> 0.10.0` to `~> 1.1`
+- Removed unused optional `scholar` dependency and dead `Bloomy.Stats` module
+- Vectorized `add_all/2` and `batch_member?/2` across all four filter types (`Standard`, `Counting`, `Scalable`, `Learned`)
+- Updated `Bloomy.Hash.to_binary/1` to use type-tagged binary encoding to eliminate cross-type hash collisions and support arbitrary-precision integers
+- Updated `Bloomy.Counting.union/2` to use saturating counter addition instead of `Nx.max` to preserve deletion semantics
+- Updated `Bloomy.Scalable` to use Almeida et al. error tightening (`P_0 = P * (1 - r)`) and exact combined false positive rate calculation
+- Updated `Bloomy.Learned` to follow Kraska et al. semantics (zero false negatives) with L2-normalized hashed byte n-gram features and `Nx.Defn` training/inference
+- Updated `Bloomy.Standard.union/2` to estimate `items_count` from fill ratio and reported accurate `:u8` tensor `memory_bytes` across `info/1` and `Params.summary/1`
+
+### Added
+- Serialization support for `Bloomy.Learned` filters (`to_binary/2`, `from_binary/2`, `save/3`, `load/2`)
+- `Bloomy.Hash.hash_batch/3` and `Bloomy.BitArray.batch_all_set?/2` for vectorized batch operations
+- GitHub Actions CI/CD workflow with multi-OTP/Elixir matrix, Credo, Dialyzer, coverage ratchet, Hex/deps audit, ExDoc check, and tag-gated Hex publishing via the `hex` environment
+- Expanded test suite (144 tests including 100 doctests, EXLA backend tests, and serialization error/security tests)
+
+### Fixed
+- **Nx 1.x compatibility**: Fixed `:s32` integer overflow errors in `Bloomy.Hash` and `Bloomy.Counting`
+- **Security**: Hardened `Bloomy.Serialization.from_binary/2` with `:erlang.binary_to_term(..., [:safe])`, pinned size checks, guarded `:zlib.uncompress/1`, and tensor byte-length validation
+- Fixed `Bloomy.Serialization.to_binary/2` compression for `Scalable` filters by packing slice tensors into top-level `tensor_data`
+- Fixed `Bloomy.Learned.member?/2` crashing on `{1, 1}` tensor conversion to number
+- Fixed `Bloomy.Counting.remove/2` blindly decrementing non-members and missing `Nx.backend_transfer/2` calls
+- Fixed `Bloomy.Operations.from_list/2` crashing on empty lists, dropping options, and `compatible?/2` ignoring `counter_width`
+- Fixed `Bloomy.Operations.batch_member?/2` failing on `Scalable` and `Learned` filters
+- Fixed `Bloomy.Hash.double_hash/4` when `h2` is a multiple of `m`, and added 32-bit masking in MurmurHash3 rotations
+- Fixed Elixir 1.21 compiler warnings, `README.md` license (`Apache-2.0`) and EXLA compiler docs, `examples/comprehensive_test.exs` syntax errors, and `benchmarks/serialization.exs` file setup
+
 ## [0.1.0] - 2025-11-16
 
 ### Added
@@ -86,5 +115,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Storage: Nx tensors (`:u8` for bits, `:u8/:u16/:u32` for counters)
 - Optimal parameter calculation using bloom filter mathematics
 
-[Unreleased]: https://github.com/nyo16/bloomy/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nyo16/bloomy/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nyo16/bloomy/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nyo16/bloomy/releases/tag/v0.1.0
